@@ -99,8 +99,17 @@ def validate_profile(profile):
     return profile
 
 
+def validate_session(session):
+    if session is None or session == '':
+        return None
+    if not isinstance(session, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}', session):
+        raise ValueError('invalid origin session')
+    return session
+
+
 def enqueue(profile, item, db_path=DEFAULT_DB):
     profile = validate_profile(profile)
+    origin_session = validate_session(item.get('origin_session'))
     fields = {key: str(item.get(key, '')).strip() for key in ('category','source','source_id','title','body')}
     if fields['category'] == 'needs_owner':
         fields['category'] = ACTION_CATEGORY
@@ -120,12 +129,14 @@ def enqueue(profile, item, db_path=DEFAULT_DB):
         cur = conn.execute('''INSERT OR IGNORE INTO notifications
           (id,dedupe_key,origin_profile,origin_session,category,source,source_id,title,body,created_at,reply_mode)
           VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
-          (notification_id,key,profile,item.get('origin_session'),fields['category'],fields['source'],
+          (notification_id,key,profile,origin_session,fields['category'],fields['source'],
            fields['source_id'],fields['title'],fields['body'],stamp(),reply_mode))
-        row = conn.execute('SELECT id,status FROM notifications WHERE dedupe_key=?', (key,)).fetchone()
+        row = conn.execute('SELECT id,status,origin_session FROM notifications WHERE dedupe_key=?', (key,)).fetchone()
         if row is None:
             raise RuntimeError('notification ID collision')
-        return dict(row, inserted=cur.rowcount == 1)
+        if not cur.rowcount and row['origin_session'] != origin_session:
+            raise ValueError('notification already belongs to a different origin session')
+        return dict(id=row['id'], status=row['status'], inserted=cur.rowcount == 1)
 
 
 def import_legacy_notification(profile, item, db_path=DEFAULT_DB):
@@ -330,10 +341,10 @@ def notification_for_channel_post(chat_id, message_id, db_path=DEFAULT_DB):
 def reply_rows(db_path=DEFAULT_DB, statuses=None):
     with database(db_path) as conn:
         if statuses:
-            sql='SELECT * FROM replies WHERE status IN ('+','.join('?' for _ in statuses)+') ORDER BY created_at'
+            sql='SELECT r.*,n.origin_session FROM replies r LEFT JOIN notifications n ON n.id=r.notification_id WHERE r.status IN ('+','.join('?' for _ in statuses)+') ORDER BY r.created_at'
             rows=conn.execute(sql,tuple(statuses)).fetchall()
         else:
-            rows=conn.execute('SELECT * FROM replies ORDER BY created_at').fetchall()
+            rows=conn.execute('SELECT r.*,n.origin_session FROM replies r LEFT JOIN notifications n ON n.id=r.notification_id ORDER BY r.created_at').fetchall()
         return [dict(row) for row in rows]
 
 
@@ -344,7 +355,7 @@ def claim_reply(db_path=DEFAULT_DB, *, now=None, lease_seconds=120):
         try:
             conn.execute("UPDATE replies SET status='unknown',lease_token=NULL,lease_until=NULL,"
                          "last_error='dispatch interrupted; reconcile exact receipt' WHERE status='dispatching' AND lease_until<?",(now,))
-            row=conn.execute("SELECT * FROM replies WHERE status='pending' AND next_attempt_at<=? ORDER BY created_at LIMIT 1",(now,)).fetchone()
+            row=conn.execute("SELECT r.*,n.origin_session FROM replies r LEFT JOIN notifications n ON n.id=r.notification_id WHERE r.status='pending' AND r.next_attempt_at<=? ORDER BY r.created_at LIMIT 1",(now,)).fetchone()
             if row is None:
                 conn.commit()
                 return None
@@ -371,8 +382,10 @@ def reconcile_reply(reply_id,status,db_path=DEFAULT_DB):
     if status not in ('accepted','delivered','failed','unknown'):
         raise ValueError('invalid reply receipt status')
     with database(db_path) as conn:
-        cur=conn.execute("UPDATE replies SET status=?,delivered_at=? WHERE id=? AND status IN ('accepted','unknown')",
-                         (status,stamp() if status=='delivered' else None,reply_id))
+        cur=conn.execute("UPDATE replies SET status=?,delivered_at=?,last_error=CASE WHEN ?='delivered' THEN NULL ELSE last_error END "
+                         "WHERE id=? AND status IN ('accepted','unknown')",
+                         (status,stamp() if status=='delivered' else None,
+                          status,reply_id))
         return cur.rowcount==1
 
 
@@ -391,6 +404,12 @@ def main(argv=None):
         if not 1 <= len(items) <= 20:
             raise ValueError('expected 1-20 notifications')
         profile = current_profile()
+        session = validate_session(os.environ.get('HERMES_SESSION_ID'))
+        for item in items:
+            explicit = validate_session(item.get('origin_session'))
+            if explicit and explicit != session:
+                raise ValueError('origin session must match the invoking session')
+            item['origin_session'] = session
         if profile != 'default' and not (ROOT / 'profiles' / profile).is_dir():
             raise ValueError('origin profile does not exist')
         print(json.dumps([enqueue(profile,item,DEFAULT_DB) for item in items],ensure_ascii=False))

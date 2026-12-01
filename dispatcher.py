@@ -2,6 +2,11 @@
 """Cron-owned reply delivery via Hermes canonical Bot Chat authority; no LLM fallback."""
 from __future__ import annotations
 import importlib.util
+from datetime import datetime
+import os
+import re
+import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,6 +35,45 @@ class NativeTransport:
         return isinstance(exc,self.api.PreDialError)
 
 
+class SessionTransport:
+    """Use the supported CLI, confirming admission from the exact session transcript."""
+    @staticmethod
+    def _transcript_has_message(home, profile, session, message, created_at):
+        try:
+            cutoff=datetime.fromisoformat(str(created_at).replace('Z','+00:00')).timestamp()
+            db=Path(home)/'state.db'
+            conn=sqlite3.connect(f'file:{db}?mode=ro',uri=True,timeout=1)
+            try:
+                row=conn.execute('''SELECT 1 FROM messages m JOIN sessions s ON s.id=m.session_id
+                    WHERE m.session_id=? AND s.profile_name=? AND m.role='user'
+                    AND m.content=? AND m.timestamp>=? LIMIT 1''',
+                    (session,profile,message,cutoff)).fetchone()
+                return row is not None
+            finally:
+                conn.close()
+        except (OSError,ValueError,sqlite3.Error):
+            return False
+
+    def send(self, home, profile, session, message, created_at):
+        store.validate_session(session)
+        env = dict(os.environ, HERMES_HOME=str(home))
+        for key in tuple(env):
+            if key.startswith('HERMES_SESSION_') or key == 'HERMES_UI_SESSION_ID':
+                env.pop(key, None)
+        try:
+            result = subprocess.run(
+                ['hermes', 'chat', '--resume', session, '--query-file', '-', '-Q'],
+                input=message, text=True, stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE, env=env, timeout=90, check=False)
+        except subprocess.TimeoutExpired:
+            # A timed-out CLI may already have committed the user turn; inspect only the exact
+            # profile/session and payload. If absent, keep the reply unknown and never replay it.
+            return self._transcript_has_message(home,profile,session,message,created_at)
+        ids = re.findall(r'^session_id:\s*(\S+)\s*$', result.stderr, re.MULTILINE)
+        return (result.returncode == 0 and ids == [session]
+                and self._transcript_has_message(home,profile,session,message,created_at))
+
+
 def destination(profile):
     store.validate_profile(profile)
     home=ROOT if profile=='default' else ROOT/'profiles'/profile
@@ -52,11 +96,25 @@ def receipt_status(row,home,receipt):
             'failed':'failed','cancelled':'failed','ambiguous':'unknown'}.get(receipt.get('status'),'unknown')
 
 
-def dispatch_replies(db_path=store.DEFAULT_DB,*,transport=None,limit=10):
+def dispatch_replies(db_path=store.DEFAULT_DB,*,transport=None,session_transport=None,limit=10):
     transport=transport or NativeTransport()
+    session_transport=session_transport or SessionTransport()
     result={key:0 for key in ('accepted','delivered','failed','unknown','pending')}
-    # Read exact existing receipts first. An uncertain send is never automatically re-admitted.
-    for row in store.reply_rows(db_path,('accepted','unknown'))[:100]:
+    # Reconcile session turns against the exact target transcript before touching legacy receipts.
+    existing = store.reply_rows(db_path,('accepted','unknown'))
+    for row in (r for r in existing if r.get('origin_session')):
+        try:
+            home=destination(row['origin_profile'])
+            present=SessionTransport._transcript_has_message(
+                home,row['origin_profile'],row['origin_session'],row['message'],row['created_at'])
+        except Exception:
+            present=False
+        if present and store.reconcile_reply(row['id'],'delivered',db_path):
+            result['delivered']+=1
+    # Bot Chat receipts cannot prove delivery to a different originating session.
+    # Filter session rows before limiting so they cannot starve legacy reconciliation.
+    legacy_rows=[r for r in existing if not r.get('origin_session')][:100]
+    for row in legacy_rows:
         try:
             home=destination(row['origin_profile'])
             receipt=transport.read(home,row['delivery_id'])
@@ -70,6 +128,24 @@ def dispatch_replies(db_path=store.DEFAULT_DB,*,transport=None,limit=10):
         row=store.claim_reply(db_path)
         if row is None:
             break
+        if row.get('origin_session'):
+            try:
+                home=destination(row['origin_profile'])
+            except (ValueError, OSError) as exc:
+                store.finish_reply(row,'pending',db_path,error='pre-dispatch: '+type(exc).__name__)
+                result['pending']+=1
+                continue
+            try:
+                confirmed=session_transport.send(home,row['origin_profile'],row['origin_session'],
+                                                  row['message'],row['created_at'])
+            except Exception as exc:
+                store.finish_reply(row,'unknown',db_path,error='session dispatch: '+type(exc).__name__)
+                result['unknown']+=1
+                continue
+            status='delivered' if confirmed else 'unknown'
+            store.finish_reply(row,status,db_path,error=None if confirmed else 'session dispatch unconfirmed')
+            result[status]+=1
+            continue
         try:
             home=destination(row['origin_profile'])
             receipt=transport.read(home,row['delivery_id'])
