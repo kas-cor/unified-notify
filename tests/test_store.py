@@ -26,6 +26,20 @@ class StoreTests(unittest.TestCase):
             self.assertEqual({r[0] for r in conn.execute("select name from sqlite_master where type='table'")}, {'notifications','replies','discussion_posts','dm_reply_context'})
         self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
 
+    def test_session_is_preserved_and_not_retargeted(self):
+        s = self.store
+        payload = dict(self.payload, origin_session='local-session-123')
+        row = s.enqueue('default', payload, self.db)
+        self.assertEqual(s.get_notification(row['id'], self.db)['origin_session'], 'local-session-123')
+        self.assertFalse(s.enqueue('default', payload, self.db)['inserted'])
+        with self.assertRaises(ValueError):
+            s.enqueue('default', dict(payload, origin_session='other-session'), self.db)
+        with self.assertRaises(ValueError):
+            s.enqueue('default', dict(payload, origin_session='../other'), self.db)
+        s.finish_notification(s.claim_notification(self.db), 'delivered', self.db, message_id=1, chat_id='-1')
+        s.receive_reply(row['id'], 'yes', sender_id=42, chat_id=-1, message_id=8, allowed_user_id=42, allowed_chat_id=-1, db_path=self.db)
+        self.assertEqual(s.claim_reply(self.db)['origin_session'], 'local-session-123')
+
     def test_expired_send_and_dispatch_never_replay(self):
         s = self.store
         n = s.enqueue('default', self.payload, self.db)
