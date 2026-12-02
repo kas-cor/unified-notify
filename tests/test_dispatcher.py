@@ -100,7 +100,7 @@ class ReplyDispatchTests(unittest.TestCase):
         self.m.SessionTransport._transcript_has_message=staticmethod(lambda *a:True)
         with patch.object(self.m.subprocess,'run',return_value=SimpleNamespace(returncode=0,stderr='session_id: wanted\n')) as run:
             self.assertTrue(self.m.SessionTransport().send(self.m.ROOT/'profiles/finance','finance','wanted','hello $(unsafe)','2026-01-01T00:00:00+00:00'))
-        self.assertEqual(run.call_args.args[0],['hermes','chat','--resume','wanted','--query-file','-','-Q'])
+        self.assertEqual(run.call_args.args[0][-8:],['-p','finance','chat','--resume','wanted','--query-file','-','-Q'])
         self.assertEqual(run.call_args.kwargs['input'],'hello $(unsafe)')
         self.assertEqual(run.call_args.kwargs['env']['HERMES_HOME'],str(self.m.ROOT/'profiles/finance'))
         with patch.object(self.m.subprocess,'run',return_value=SimpleNamespace(returncode=0,stderr='session_id: different\n')):

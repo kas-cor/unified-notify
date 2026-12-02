@@ -9,7 +9,14 @@ logger = logging.getLogger(__name__)
 
 
 def register(ctx):
-    config = settings.from_context(ctx, transport=True)
+    from .cli import add_arguments, native_main
+
+    ctx.register_cli_command('unified-notify', 'Shared notification queue and transport',
+                             add_arguments, native_main)
+    config = settings.from_context(ctx)
+    if not config['channel_id'] or config['owner_user_id'] <= 0:
+        logger.info('Unified notification transport not configured; CLI remains available')
+        return
 
     def unified_channel_factory(native, adapter):
         from telegram.ext import ApplicationHandlerStop, MessageHandler, filters

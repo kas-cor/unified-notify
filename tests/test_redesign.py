@@ -6,7 +6,7 @@ def test_internal_storage_and_native_identity_not_user_settings():
     hidden = {'root_home', 'db_path', 'action_category', 'delivery_namespace', 'runtime_path', 'transport_profile', 'bot_id', 'bot_username', 'token_env'}
     assert not (hidden & settings.DEFAULTS.keys())
     cfg = settings.validate({'channel_id': 42, 'owner_user_id': 42, 'db_path': '/tmp/other'})
-    assert cfg['db_path'] == Path.home() / '.hermes/data/unified-notify.sqlite3'
+    assert cfg['db_path'] == settings.shared_root() / 'data/unified-notify.sqlite3'
     assert cfg['action_category'] == 'needs_owner'
 
 
@@ -33,7 +33,8 @@ def test_plugin_registers_in_actual_profile_without_named_transport():
     plugin = importlib.util.module_from_spec(spec); sys.modules[spec.name] = plugin; spec.loader.exec_module(plugin)
     handlers = []
     values = {"channel_id": -123, "owner_user_id": 42}
-    ctx = SimpleNamespace(profile_name="beta", get_config=lambda k, d: values.get(k, d), register_platform_handler=lambda *args: handlers.append(args))
+    ctx = SimpleNamespace(profile_name="beta", get_config=lambda k, d: values.get(k, d), register_platform_handler=lambda *args: handlers.append(args),
+                          register_cli_command=lambda *args, **kwargs: None)
     plugin.register(ctx)
     assert len(handlers) == 1
 
@@ -75,7 +76,7 @@ def test_sender_runs_only_in_discovered_profile():
         root = Path(tmp) / ".hermes"; home = root / "profiles/beta"
         (home / "plugins/unified-notify").mkdir(parents=True)
         (home / "config.yaml").write_text("{}")
-        with patch.dict("os.environ", {"HOME": tmp}), patch.object(sender.settings, "load", return_value=settings.validate({"channel_id": 42, "owner_user_id": 42})), patch("hermes_constants.get_hermes_home", return_value=home), patch("onboard.config_for", return_value={"plugins": {"enabled": ["unified-notify"]}}), patch.object(sender, "load_bot_token", return_value="test"), patch.object(sender, "send_pending", return_value={"claimed":0,"unknown":0,"failed":0}) as send, patch("dispatcher.dispatch_replies", return_value={"failed":0}):
+        with patch.dict("os.environ", {"HOME": tmp, "HERMES_HOME": str(home)}), patch.object(sender.settings, "load", return_value=settings.validate({"channel_id": 42, "owner_user_id": 42})), patch("hermes_constants.get_hermes_home", return_value=home), patch("onboard.config_for", return_value={"plugins": {"enabled": ["unified-notify"]}}), patch.object(sender, "load_bot_token", return_value="test"), patch.object(sender, "send_pending", return_value={"claimed":0,"unknown":0,"failed":0}) as send, patch("dispatcher.dispatch_replies", return_value={"failed":0}):
             assert sender.main() == 0
             assert send.call_args.args[0] == root / "data/unified-notify.sqlite3"
 

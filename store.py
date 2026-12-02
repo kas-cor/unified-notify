@@ -19,11 +19,9 @@ if __package__:
     from . import settings
 else:
     import settings
-_config = settings.load()
-ROOT = _config['root_home']
-DEFAULT_DB = _config['db_path']
-ACTION_CATEGORY = _config['action_category']
-DELIVERY_NAMESPACE = _config['delivery_namespace']
+DEFAULT_DB = settings.shared_root() / settings.DB_PATH
+ACTION_CATEGORY = settings.ACTION_CATEGORY
+DELIVERY_NAMESPACE = settings.DELIVERY_NAMESPACE
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS notifications (
  id TEXT PRIMARY KEY, dedupe_key TEXT UNIQUE NOT NULL,
@@ -64,7 +62,7 @@ def stamp():
 def database(path=DEFAULT_DB):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if path.exists() and path.stat().st_mode & 0o077:
+    if os.name != 'nt' and path.exists() and path.stat().st_mode & 0o077:
         raise PermissionError('notification database permissions must be 600')
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     os.close(fd)
@@ -84,7 +82,7 @@ def database(path=DEFAULT_DB):
             except BaseException:
                 conn.rollback()
                 raise
-        for suffix in ('-wal', '-shm'):
+        for suffix in ('-wal', '-shm') if os.name != 'nt' else ():
             sidecar = Path(str(path) + suffix)
             if sidecar.exists():
                 sidecar.chmod(0o600)
@@ -173,11 +171,10 @@ def get_notification(notification_id, db_path=DEFAULT_DB):
         return dict(row) if row else None
 
 
-def current_profile():
-    home = Path(os.environ.get('HERMES_HOME', str(ROOT)))
-    if home == ROOT:
+def current_profile(home, root):
+    if home == root:
         return 'default'
-    if home.parent == ROOT / 'profiles':
+    if home.parent == root / 'profiles':
         return validate_profile(home.name)
     raise ValueError('cannot infer local Hermes profile from HERMES_HOME')
 
@@ -398,23 +395,26 @@ def main(argv=None):
     show = sub.add_parser('status')
     show.add_argument('id', nargs='?')
     args = parser.parse_args(argv)
+    home = settings.profile_home()
+    root = settings.shared_root(home)
+    db_path = root / settings.DB_PATH
     if args.command == 'enqueue':
         payload = json.load(sys.stdin)
         items = payload if isinstance(payload,list) else [payload]
         if not 1 <= len(items) <= 20:
             raise ValueError('expected 1-20 notifications')
-        profile = current_profile()
+        profile = current_profile(home, root)
         session = validate_session(os.environ.get('HERMES_SESSION_ID'))
         for item in items:
             explicit = validate_session(item.get('origin_session'))
             if explicit and explicit != session:
                 raise ValueError('origin session must match the invoking session')
             item['origin_session'] = session
-        if profile != 'default' and not (ROOT / 'profiles' / profile).is_dir():
+        if profile != 'default' and not (root / 'profiles' / profile).is_dir():
             raise ValueError('origin profile does not exist')
-        print(json.dumps([enqueue(profile,item,DEFAULT_DB) for item in items],ensure_ascii=False))
+        print(json.dumps([enqueue(profile,item,db_path) for item in items],ensure_ascii=False))
     else:
-        with database(DEFAULT_DB) as conn:
+        with database(db_path) as conn:
             rows = conn.execute('''SELECT id,origin_profile,status,attempts,telegram_message_id,
               telegram_chat_id,created_at,delivered_at FROM notifications WHERE (? IS NULL OR id=?)
               ORDER BY created_at DESC LIMIT 100''', (args.id,args.id)).fetchall()

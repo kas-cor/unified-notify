@@ -1,15 +1,41 @@
 """User settings and internal shared notification invariants."""
+import os
 from pathlib import Path
 
 PLUGIN_ID = 'unified-notify'
 DEFAULTS = {'channel_id': 0, 'owner_user_id': 0, 'batch_size': 10, 'spacing_seconds': 1.0}
+DB_PATH = Path('data/unified-notify.sqlite3')
+ACTION_CATEGORY = 'needs_owner'
+DELIVERY_NAMESPACE = 'unified-notify'
+
+
+def profile_home():
+    try:
+        from hermes_constants import get_hermes_home
+    except ModuleNotFoundError as exc:
+        if exc.name != 'hermes_constants':
+            raise
+        # Producer launchers can run under plain Python, with an explicit profile home.
+        return Path(os.environ['HERMES_HOME']).expanduser().resolve()
+    return get_hermes_home().resolve()
+
+
+def shared_root(home=None):
+    home = Path(home).resolve() if home is not None else profile_home()
+    try:
+        from hermes_constants import get_default_hermes_root
+    except ModuleNotFoundError as exc:
+        if exc.name != 'hermes_constants':
+            raise
+        return home.parent.parent if home.parent.name == 'profiles' else home
+    return get_default_hermes_root(home=home).resolve()
 
 
 def validate(values, *, transport=False):
     result = {key: values.get(key, default) for key, default in DEFAULTS.items()}
-    root = Path.home() / '.hermes'
-    result.update(root_home=root, db_path=root / 'data/unified-notify.sqlite3',
-                  action_category='needs_owner', delivery_namespace='unified-notify',
+    root = shared_root()
+    result.update(root_home=root, db_path=root / DB_PATH,
+                  action_category=ACTION_CATEGORY, delivery_namespace=DELIVERY_NAMESPACE,
                   runtime_path='runtime/unified-notify')
     for key in ('channel_id', 'owner_user_id', 'batch_size'):
         if isinstance(result[key], bool) or not isinstance(result[key], int):

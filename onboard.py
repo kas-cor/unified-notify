@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 PROJECT = Path(__file__).resolve().parent
+PLUGIN_DIR = Path('plugins/unified-notify')
 BEGIN = '<!-- unified-notify:begin -->'
 END = '<!-- unified-notify:end -->'
 
@@ -57,7 +58,7 @@ def profiles_plan(root, config_reader):
             from .settings import plugin_enabled
         else:
             from settings import plugin_enabled
-        enabled = plugin_enabled(config_reader(home)) and (home/'plugins/unified-notify').is_dir()
+        enabled = plugin_enabled(config_reader(home)) and (home/PLUGIN_DIR).is_dir()
         result.append({'name':name,'home':home,'native_plugin':enabled})
     if sum(x['native_plugin'] for x in result)!=1:raise ValueError('expected exactly one enabled installed transport plugin')
     return result
@@ -76,22 +77,23 @@ def atomic_text(path, text):
     mode=path.stat().st_mode & 0o777 if path.exists() else 0o600
     fd,name=tempfile.mkstemp(prefix='.unified-notify-',dir=path.parent)
     try:
-        with os.fdopen(fd,'w') as stream:
-            os.fchmod(stream.fileno(),mode);stream.write(text);stream.flush();os.fsync(stream.fileno())
+        with os.fdopen(fd,'w',encoding='utf-8') as stream:
+            if hasattr(os, 'fchmod'):
+                os.fchmod(stream.fileno(),mode)
+            stream.write(text);stream.flush();os.fsync(stream.fileno())
         os.replace(name,path)
     finally:
         if os.path.exists(name):os.unlink(name)
 
 
 def run_cli(profile, args):
-    executable=shutil.which('hermes')
-    if executable is None:raise RuntimeError('Hermes CLI not found')
-    result=subprocess.run([executable,'-p',profile,*args],capture_output=True,text=True,timeout=120)
+    from hermes_cli.chat_launch import hermes_command
+    result=subprocess.run(hermes_command(['-p',profile,*args]),capture_output=True,text=True,timeout=120)
     if result.returncode:raise RuntimeError('Hermes CLI step failed for profile '+profile)
 
 
 def sync_native_plugin(home, name, native_plugin, backup, *, cli_runner=run_cli, config_reader=config_for):
-    home=Path(home);target=home/'plugins/unified-notify'
+    home=Path(home);target=home/PLUGIN_DIR
     plugins=config_reader(home).get('plugins',{})
     if not native_plugin:
         # Producers use the shared CLI and auto-loaded instruction, not native hooks.
@@ -100,30 +102,62 @@ def sync_native_plugin(home, name, native_plugin, backup, *, cli_runner=run_cli,
         if target.exists() or target.is_symlink():
             target.rename(Path(backup)/'previous-plugin')
         return
-    if not (target.is_symlink() and target.resolve()==PROJECT):
+    if not target.is_dir():
         target.parent.mkdir(parents=True,exist_ok=True)
-        if target.exists() or target.is_symlink():target.rename(Path(backup)/'previous-plugin')
-        target.symlink_to(PROJECT,target_is_directory=True)
+        if target.exists() or target.is_symlink():
+            raise ValueError('transport plugin path is not a directory')
+        shutil.copytree(PROJECT, target, ignore=shutil.ignore_patterns('.git', '__pycache__', '.pytest_cache'))
     if 'unified-notify' not in plugins.get('enabled',[]) or 'unified-notify' in plugins.get('disabled',[]):
         cli_runner(name,['plugins','enable','unified-notify'])
+
+
+def install_launchers(plan, transport_home):
+    plugin = transport_home / PLUGIN_DIR
+    scripts = transport_home / 'scripts'
+    install_cron_launcher(scripts, plugin=plugin)
+    for entry in plan:
+        scripts = entry['home'] / 'scripts'
+        relative_cli = os.path.relpath(plugin / 'cli.py', scripts)
+        launcher = (
+            '# Managed by Unified Notify setup.\n'
+            'from pathlib import Path\nimport runpy\nimport sys\n\n'
+            'if __name__ == "__main__":\n'
+            '    if len(sys.argv) < 2 or sys.argv[1] not in {"enqueue", "status", "--help", "-h"}:\n'
+            '        raise SystemExit("Expected enqueue --stdin or status [ID]")\n'
+            f'    cli = Path(__file__).resolve().parent / {relative_cli!r}\n'
+            '    runpy.run_path(str(cli), run_name="__main__")\n'
+        )
+        atomic_text(scripts / 'unified_notify_queue.py', launcher)
+
+
+def install_cron_launcher(scripts, filename='unified_notify_sender.py', *, plugin=PROJECT):
+    if Path(filename).name != filename or not filename.endswith('.py'):
+        raise ValueError('launcher must be a Python filename')
+    atomic_text(Path(scripts) / filename, (plugin / 'cron_launcher.py').read_text(encoding='utf-8'))
 
 
 def apply_plan(plan, base, root):
     from hermes_constants import set_hermes_home_override,reset_hermes_home_override
     from hermes_cli.plugins_settings import save_plugin_settings
+    transport=next(x for x in plan if x['native_plugin'])
+    jobs_path=transport['home']/'cron/jobs.json';data=json.loads(jobs_path.read_text()) if jobs_path.exists() else []
+    jobs=data if isinstance(data,list) else data.get('jobs',[])
+    matches=[j for j in jobs if j.get('name')=='unified-notify-tick' or j.get('script')=='unified_notify_sender.py']
+    if len(matches)>1:raise RuntimeError('duplicate sender jobs; inspect manually')
+    if __package__:
+        from .shared_prompt import check_policy, ensure_shared_prompt
+    else:
+        from shared_prompt import check_policy, ensure_shared_prompt
+    check_policy()
     backup=Path(root)/'backups'/('unified-notify-setup-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
     backup.mkdir(parents=True,mode=0o700)
     # Validate every document before the first modification.
     updates=[]
     for entry in plan:
-        path=entry['home']/'SOUL.md';old=path.read_text() if path.exists() else ''
+        path=entry['home']/'SOUL.md';old=path.read_text(encoding='utf-8') if path.exists() else ''
         new=update_soul(old)
         updates.append((entry,path,old,new))
-    if __package__:
-        from .shared_prompt import ensure_shared_prompt
-    else:
-        from shared_prompt import ensure_shared_prompt
-    ensure_shared_prompt(plan,backup,PROJECT)
+
     for entry,path,old,new in updates:
         home=entry['home'];name=entry['name'];folder=backup/name;folder.mkdir(mode=0o700)
         shutil.copy2(home/'config.yaml',folder/'config.yaml');(folder/'config.yaml').chmod(0o600)
@@ -132,17 +166,12 @@ def apply_plan(plan, base, root):
         token=set_hermes_home_override(home)
         try:save_plugin_settings('unified-notify',PROJECT,values)
         finally:reset_hermes_home_override(token)
-        if new!=old:atomic_text(path,new)
         sync_native_plugin(home,name,entry['native_plugin'],folder)
         print('configured',name,'transport' if entry['native_plugin'] else 'CLI',flush=True)
-    transport=next(x for x in plan if x['native_plugin'])
-    scripts=transport['home']/'scripts';scripts.mkdir(parents=True,exist_ok=True)
-    launcher=(PROJECT/'cron_launcher.py').read_text().replace("'/projects/unified-notify/compat.py'",repr(str(PROJECT/'compat.py')))
-    atomic_text(scripts/'unified_notify_sender.py',launcher)
-    jobs_path=transport['home']/'cron/jobs.json';data=json.loads(jobs_path.read_text()) if jobs_path.exists() else []
-    jobs=data if isinstance(data,list) else data.get('jobs',[])
-    matches=[j for j in jobs if j.get('name')=='unified-notify-tick' or j.get('script')=='unified_notify_sender.py']
-    if len(matches)>1:raise RuntimeError('duplicate sender jobs; inspect manually')
+    install_launchers(plan, transport['home'])
+    ensure_shared_prompt(plan, transport['home'] / PLUGIN_DIR)
+    for _,path,old,new in updates:
+        if new!=old:atomic_text(path,new)
     if not matches:
         run_cli(transport['name'],['cron','create','* * * * *','--name','unified-notify-tick','--script','unified_notify_sender.py','--no-agent','--deliver','local'])
     elif matches[0].get('script')!='unified_notify_sender.py' or not matches[0].get('no_agent'):
@@ -151,20 +180,20 @@ def apply_plan(plan, base, root):
     print('Apply complete. No Gateway restart or Telegram test message was performed.')
 
 
-def main():
+def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root-home',type=Path,default=Path.home()/'.hermes')
+    parser.add_argument('--root-home',type=Path,help='Compatibility option; must match the active Hermes installation')
 
     parser.add_argument('--settings-file',type=Path)
     parser.add_argument('--apply',action='store_true')
-    args=parser.parse_args()
-    root=args.root_home.expanduser().resolve();sys.path.insert(0,str(root/'hermes-agent'))
+    args=parser.parse_args(argv)
     if __package__:
-        from .settings import DEFAULTS,validate
+        from .settings import DEFAULTS,shared_root,validate
     else:
-        from settings import DEFAULTS,validate
-    if root != (Path.home()/'.hermes').resolve():
-        raise ValueError('root home must be the shared default Hermes home')
+        from settings import DEFAULTS,shared_root,validate
+    root = shared_root()
+    if args.root_home and args.root_home.expanduser().resolve() != root:
+        raise ValueError('select the desired installation with HERMES_HOME')
     plan=profiles_plan(root,config_for)
     transport=next(x for x in plan if x['native_plugin'])
     raw=config_for(transport['home']).get('plugins',{}).get('entries',{}).get('unified-notify',{}).get('settings',{})
@@ -183,6 +212,7 @@ def main():
     if args.apply:apply_plan(plan,base,root)
     else:print('Preview only; use --apply after reviewing this plan.')
     return 0
+
 
 if __name__=='__main__':
     try:raise SystemExit(main())

@@ -1,28 +1,25 @@
 #!/usr/bin/env python3
 """Cron-owned reply delivery via Hermes canonical Bot Chat authority; no LLM fallback."""
 from __future__ import annotations
-import importlib.util
+
 from datetime import datetime
 import os
 import re
 import sqlite3
 import subprocess
-import sys
+
 from pathlib import Path
+from hermes_cli.chat_launch import hermes_command
 
 if __package__:
     from . import store, settings
 else:
     import store, settings
-ROOT = settings.load()['root_home']
+ROOT = None
 
 
 class NativeTransport:
     def __init__(self):
-        # Script jobs run outside the checkout; use this install's native authority client.
-        checkout=str(ROOT/'hermes-agent')
-        if checkout not in sys.path:
-            sys.path.insert(0,checkout)
         from tools import bot_live_delivery
         self.api=bot_live_delivery
     def read(self,home,delivery_id):
@@ -62,7 +59,7 @@ class SessionTransport:
                 env.pop(key, None)
         try:
             result = subprocess.run(
-                ['hermes', 'chat', '--resume', session, '--query-file', '-', '-Q'],
+                hermes_command(['-p', profile, 'chat', '--resume', session, '--query-file', '-', '-Q']),
                 input=message, text=True, stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE, env=env, timeout=90, check=False)
         except subprocess.TimeoutExpired:
@@ -76,7 +73,8 @@ class SessionTransport:
 
 def destination(profile):
     store.validate_profile(profile)
-    home=ROOT if profile=='default' else ROOT/'profiles'/profile
+    root = ROOT if ROOT is not None else settings.shared_root()
+    home=root if profile=='default' else root/'profiles'/profile
     if not home.is_dir():
         raise ValueError('origin profile no longer exists')
     return home

@@ -2,7 +2,11 @@
 """Installed regular cron launcher; implementation belongs to the plugin."""
 import runpy
 import sys
-_bridge = runpy.run_path('/projects/unified-notify/compat.py')
+from pathlib import Path
+
+# The scheduler requires a regular file in this profile's scripts directory.
+_plugin = Path(__file__).resolve().parent.parent / 'plugins' / 'unified-notify'
+_bridge = runpy.run_path(str(_plugin / 'compat.py'))
 _module = _bridge['export']('sender', globals())
 if __name__ == '__main__':
     try:

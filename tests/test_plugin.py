@@ -19,7 +19,8 @@ class PluginTests(unittest.TestCase):
         factories = []
         config = {'channel_id': 42, 'owner_user_id': 42}
         ctx = SimpleNamespace(profile_name='cron', get_config=lambda key, default: config.get(key, default),
-                              register_platform_handler=lambda platform, factory: factories.append(factory))
+                              register_platform_handler=lambda platform, factory: factories.append(factory),
+                              register_cli_command=lambda *args, **kwargs: None)
         plugin.register(ctx)
         self.assertEqual(len(factories), 1)
 
@@ -46,7 +47,8 @@ class PluginTests(unittest.TestCase):
             finish_notification(claim_notification(db), 'delivered', db, message_id=50, chat_id=str(chat_id))
             config = {'role':'transport','channel_id':chat_id,'owner_user_id':42,'db_path':str(db)}
             factories=[]
-            ctx=SimpleNamespace(profile_name='cron', get_config=lambda key,default:config.get(key,default), register_platform_handler=lambda platform,factory:factories.append(factory))
+            ctx=SimpleNamespace(profile_name='cron', get_config=lambda key,default:config.get(key,default), register_platform_handler=lambda platform,factory:factories.append(factory),
+                                register_cli_command=lambda *args, **kwargs: None)
             from unittest.mock import patch
             real = plugin.settings.from_context(ctx, transport=True)
             real['db_path'] = db

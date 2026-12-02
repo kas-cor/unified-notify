@@ -47,7 +47,7 @@ The `enqueue` JSON contains `category` (`needs_owner` or `important_update`), `s
 
 ## Installation
 
-The primary interface is **one setup for the entire Hermes installation**, rather than manual setup of each profile. The shared agent instruction currently invokes `/projects/unified-notify/cli.py` explicitly, so place the checkout at `/projects/unified-notify` for those commands to work. From the project checkout:
+The primary interface is **one setup for the entire Hermes installation**, rather than manual setup of each profile. From the project checkout:
 
 ```bash
 # Plan only; no changes

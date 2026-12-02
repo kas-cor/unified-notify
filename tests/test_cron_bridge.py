@@ -12,11 +12,12 @@ class CronBridgeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=PROJECT) as tmp:
             root = Path(tmp) / '.hermes'
             home = root / 'profiles' / 'cron'
-            (home / 'plugins' / 'unified-notify').mkdir(parents=True)
+            (home / 'plugins').mkdir(parents=True)
+            (home / 'plugins' / 'unified-notify').symlink_to(PROJECT, target_is_directory=True)
             (home / 'config.yaml').write_text('{}')
-            launcher = Path(tmp) / 'launcher.py'
-            launcher.write_text((PROJECT / 'cron_launcher.py').read_text().replace(
-                '/projects/unified-notify/compat.py', str(PROJECT / 'compat.py')))
+            launcher = home / 'scripts' / 'unified_notify_sender.py'
+            launcher.parent.mkdir()
+            launcher.write_text((PROJECT / 'cron_launcher.py').read_text())
             code = '''
 import runpy, sys
 from pathlib import Path

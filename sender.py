@@ -2,10 +2,8 @@
 """Cron-owned Telegram transport for the default-profile notification store."""
 from __future__ import annotations
 
-import fcntl
 import html
 import http.client
-import importlib.util
 import json
 import os
 import sys
@@ -122,6 +120,26 @@ def load_bot_token(config=None):
     return token
 
 
+def try_lock(lock):
+    if os.name == 'nt':
+        import errno
+        import msvcrt
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            return False
+    else:
+        import fcntl
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+    return True
+
+
 def main():
     from hermes_constants import get_hermes_home
     config = settings.load()
@@ -139,10 +157,8 @@ def main():
     config = settings.validate(config, transport=True)
     runtime = config['root_home']/config['runtime_path']
     runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (runtime/'sender.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:
+    with (runtime/'sender.lock').open('a+b') as lock:
+        if not try_lock(lock):
             return 0
         result = send_pending(config['db_path'], token=load_bot_token(config), chat_id=config['channel_id'],
             limit=config['batch_size'], spacing_seconds=config['spacing_seconds'])
