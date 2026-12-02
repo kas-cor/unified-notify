@@ -30,15 +30,19 @@ class SenderTests(unittest.TestCase):
             return 7, chat
         result=self.m.send_pending(self.db,token='fake',chat_id='-1',transport=transport,spacing_seconds=0)
         self.assertEqual(result['delivered'],1)
-        self.assertIn('finance',calls[0])
-        self.assertIn('Тема &lt;b&gt;',calls[0])
-        self.assertIn('Текст &amp; данные',calls[0])
-        self.assertNotIn('/replay',calls[0])
-        self.assertTrue(calls[0].startswith('<b>Плагин коммуникации</b>\n\n'))
-        self.assertNotIn('Ответьте на этот пост канала',calls[0])
+        self.assertEqual(calls, ['<b>Тема &lt;b&gt;</b>\nОт finance\n\nТекст &amp; данные'])
         self.assertIsNone(self.m.reply_markup({'reply_mode':'dm','id':self.item['id']}))
         self.assertEqual(self.store.get_notification(self.item['id'],self.db)['status'],'delivered')
         self.assertEqual(self.m.send_pending(self.db,token='fake',chat_id='-1',transport=transport)['claimed'],0)
+
+    def test_length_limit_counts_visible_utf16_units(self):
+        # HTML escaping makes the string longer, but the visible text is exactly 4,096 units.
+        remaining = 4096 - len('x\nОт p\n\n😀'.encode('utf-16-le')) // 2
+        item = dict(origin_profile='p', title='x', body='&' * remaining + '😀')
+        self.assertTrue(self.m.render(item).endswith('😀'))
+        with self.assertRaises(self.m.DeliveryOutcome) as err:
+            self.m.render(dict(item, body=item['body'] + 'x'))
+        self.assertEqual(err.exception.status, 'failed')
 
     def test_uncertain_delivery_is_not_retried(self):
         def transport(*args):

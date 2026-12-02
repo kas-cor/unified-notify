@@ -21,7 +21,7 @@ The sender profile is identified by the single installed and enabled plugin. The
 ## Flow and security
 
 1. Any profile calls `enqueue --stdin`. The source is determined from `HERMES_HOME`, not from the message text.
-2. A cron job runs the sender. The post contains the heading «Плагин коммуникации», the profile, subject, and text, without buttons or a line instructing the recipient to reply.
+2. A cron job runs the sender. The Telegram post starts with the subject in bold, followed by «От {profile}» and the message body. It has no buttons or reply instruction.
 3. The owner replies to the notification in the configured chat from their personal account.
 4. An early native handler checks the original post's author against the adapter bot; foreign and unknown authors are blocked. The transport also checks the chat, personal user ID, `is_bot=false`, absence of `sender_chat`, and the original post's delivery receipt.
 5. A reply is recorded once per `(chat_id, message_id)`. The original text and reply are sent to the originating profile through native `tools.bot_live_delivery`, with a persistent ID.
