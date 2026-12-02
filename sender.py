@@ -27,12 +27,14 @@ class DeliveryOutcome(Exception):
 
 
 def render(item, bot_username=''):
-    heading = 'Плагин коммуникации'
-    plain = f"{heading}\n\nПрофиль: {item['origin_profile']}\nТема: {item['title']}\n\n{item['body']}"
+    template = '{title}\nОт {origin_profile}\n\n{body}'
+    fields = {key: item[key] for key in ('title', 'origin_profile', 'body')}
+    plain = template.format(**fields)
     if len(plain.encode('utf-16-le')) // 2 > 4096:
         raise DeliveryOutcome('failed','notification exceeds Telegram UTF-16 length limit')
-    return (f"<b>{heading}</b>\n\n<b>Профиль:</b> {html.escape(item['origin_profile'])}\n"
-            f"<b>Тема:</b> {html.escape(item['title'])}\n\n{html.escape(item['body'])}")
+    escaped = {key: html.escape(value) for key, value in fields.items()}
+    escaped['title'] = f"<b>{escaped['title']}</b>"
+    return template.format(**escaped)
 
 
 def reply_markup(item,bot_username=''):
