@@ -45,7 +45,11 @@ def profiles_plan(root, config_reader):
     homes=[('default',root)]
     profiles=root/'profiles'
     if profiles.exists():
-        homes.extend((p.name,p) for p in sorted(profiles.iterdir()) if p.is_dir() and re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}',p.name))
+        from hermes_constants import named_profile_is_live
+        homes.extend((p.name,p) for p in sorted(profiles.iterdir())
+                     if p.name != 'default'
+                     if re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}',p.name)
+                     and named_profile_is_live(p))
     result=[]
     for name,home in homes:
         if not (home/'config.yaml').is_file():continue
